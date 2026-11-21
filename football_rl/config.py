@@ -1,0 +1,160 @@
+"""Every setting for football_rl lives in this one file.
+
+    import football_rl as fb
+    env = fb.make(n_wr=3, n_def=5, defense="zone", wr="auto", wr_routes=["post", "go", "slant"])
+
+`make(**kwargs)` just builds a `Config(**kwargs)`; you can also edit a Config directly:
+
+    cfg = fb.Config(); cfg.speeds.wr = 9.0; cfg.max_ticks = 100; env = fb.FootballEnv(cfg)
+
+The top of `Config` holds the settings you will actually touch; the nested dataclasses
+above it hold the physics / balance numbers.
+"""
+from __future__ import annotations
+
+from dataclasses import dataclass, field as _field
+
+
+# --- physics / balance
+@dataclass
+class FieldCfg:
+    width: float = 53.3          # sideline to sideline, centered at x=0
+    y_min: float = -10.0         # playable region (line of scrimmage is y=0)
+    y_max: float = 40.0
+    goal_line: float = 30.0      # a catch at y >= goal_line is a TD
+
+    @property
+    def half_width(self) -> float:
+        return self.width / 2.0
+
+
+@dataclass
+class SpeedCfg:  # yards / second
+    wr: float = 8.5
+    db: float = 8.0
+    rusher: float = 4.5          # effective speed of a pass rusher
+    ol: float = 6.0
+    qb: float = 4.0              # lateral only
+    ball: float = 20.0
+    accel: float = 30.0          # yd/s^2 velocity change limit (all players)
+
+
+@dataclass
+class PassCfg:
+    """Used by `physics.resolve_pass`."""
+    lead_options: tuple = (0.0, 2.0, 4.0)   # QB throw choices: yards ahead of the receiver
+    int_radius: float = 1.2      # a defender this close to the landing point can intercept
+    p_int: float = 0.40
+    pbu_radius: float = 1.8      # ... or break the pass up
+    pbu_k: float = 1.0
+    pbu_bias: float = -0.5
+    catch_radius: float = 3.6    # a receiver this close to the landing point can catch
+    catch_bias: float = 2.3      # p = p_max * sigmoid(bias - k_wr*d_wr + k_sep*(d_def-d_wr) - k_dist*dist)
+    catch_k_wr: float = 1.0
+    catch_k_sep: float = 0.6
+    catch_p_max: float = 0.97
+    catch_k_dist: float = 0.05
+    throw_noise_per_yd: float = 0.06   # landing error std per axis, per yard thrown
+    predict_iters: int = 4
+
+
+@dataclass
+class ContactCfg:
+    tackle_radius: float = 1.2   # defender this close to the QB (pre-throw) = sack
+    block_radius: float = 2.0    # an OL engages a rusher inside this
+    p_shed: float = 0.06         # per-tick chance the rusher sheds the block
+    block_hold_ticks: int = 30   # forced shed after this many ticks
+    reengage_delay: int = 3      # OL cannot engage for this many ticks after a shed
+    pocket_ticks: int = 35       # QB is sacked if still holding the ball at this tick
+
+
+@dataclass
+class CoverageCfg:
+    """Defense behaviour numbers (the scheme itself is chosen with `Config.defense`)."""
+    man_cushion: float = 2.5     # man defender aims this far downfield of the receiver
+    man_lag_ticks: int = 3       # defenders track where the receiver was this many ticks ago
+    zone_lag_ticks: int = 2
+    man_react_ticks: int = 3     # man/blitz defenders hold this many ticks after the snap
+    zone_react_ticks: int = 2
+    noise_std: float = 0.8       # gaussian noise on defender desired velocity (yd/s)
+    zone_radius: float = 8.0     # receiver inside this of a landmark gets attacked
+    rush_weights: tuple = (0.5, 0.5)         # blitz with no `blitzers` set: P(1 rusher), P(2)
+    rush_lateral_noise: float = 1.0
+    disguise_real: dict = _field(default_factory=lambda: {"man": 0.4, "blitz": 0.6})
+    reaction_delay: int = 5      # ticks after a throw before defenders break on the ball
+    ball_react_radius: float = 14.0
+
+
+@dataclass
+class RewardCfg:
+    """Team reward, paid when the play ends (0 on every other tick)."""
+    yard_scale: float = 10.0     # catch: yards / yard_scale; sack: QB depth / yard_scale (negative)
+    td_bonus: float = 1.0
+    int_penalty: float = 1.5
+
+
+@dataclass
+class QBAuto:
+    """How an automated QB plays (used when `Config.qb == "auto"`, or for a learned QB
+    that is not given an action)."""
+    target: str | int = "open"   # "open" = most separation | "random" (per play) | receiver index
+    hold_ticks: int = 16         # wait this long before throwing
+    lead: float = 2.0            # yards ahead of the receiver
+    throw_when_pressured: bool = True
+    pressure_radius: float = 1.8
+
+
+# --- the main config
+@dataclass
+class Config:
+    # ---- players on each side (the QB is always 1)
+    n_wr: int = 2                # receivers, 1..6
+    n_ol: int = 1                # blockers, 0..5
+    n_def: int = 4               # defenders, 1..11
+
+    # ---- defense: "man" | "zone" | "blitz" | "disguised" | "random" | {"man": .5, "zone": .5}
+    #      (add your own with `@register_scheme` in football_rl/defense.py)
+    defense: str | dict = "random"
+    blitzers: int | None = None  # blitz only: fixed number of rushers (None = random 1-2)
+
+    # ---- who is trained?  Anything "auto" is played by the built-in offense.
+    qb: str = "learned"          # "learned" | "auto"
+    wr: str = "auto"             # "auto" (runs its route) | "route" (picks a route at the snap) | "move" (steers every tick)
+    ol: str = "auto"             # "auto" | "block" (picks a defender to block) | "move" (steers every tick)
+
+    # ---- how the automated offense plays
+    wr_routes: str | list = "playbook"   # "playbook" (random play) | "random" | a play name | ["slant", "post", ...]
+    qb_auto: QBAuto = _field(default_factory=QBAuto)
+    ol_auto: str = "block"       # "block" (pick up rushers) | "hold" (stay home; only engage rushers who come close)
+
+    # ---- episode
+    max_ticks: int = 80
+    dt: float = 0.1
+    seed: int | None = None
+    align_noise: float = 0.5     # random jitter on pre-snap alignment (0 = deterministic formation)
+    ol_decision_interval: int = 5   # "block" mode: ticks between OL re-assignments
+
+    # ---- physics / balance
+    field: FieldCfg = _field(default_factory=FieldCfg)
+    speeds: SpeedCfg = _field(default_factory=SpeedCfg)
+    passing: PassCfg = _field(default_factory=PassCfg)
+    contact: ContactCfg = _field(default_factory=ContactCfg)
+    coverage: CoverageCfg = _field(default_factory=CoverageCfg)
+    reward: RewardCfg = _field(default_factory=RewardCfg)
+
+    def validate(self) -> "Config":
+        def check(ok, msg):
+            if not ok:
+                raise ValueError(msg)
+        check(1 <= self.n_wr <= 6, "n_wr must be 1..6")
+        check(0 <= self.n_ol <= 5, "n_ol must be 0..5")
+        check(1 <= self.n_def <= 11, "n_def must be 1..11")
+        check(self.qb in ("learned", "auto"), "qb must be 'learned' or 'auto'")
+        check(self.wr in ("auto", "route", "move"), "wr must be 'auto', 'route' or 'move'")
+        check(self.ol in ("auto", "block", "move"), "ol must be 'auto', 'block' or 'move'")
+        check(self.ol == "auto" or self.n_ol > 0, "ol='block'/'move' needs n_ol >= 1")
+        check(self.ol_auto in ("block", "hold"), "ol_auto must be 'block' or 'hold'")
+        check(self.qb_auto.target in ("open", "random") or isinstance(self.qb_auto.target, int),
+              "qb_auto.target must be 'open', 'random' or a receiver index")
+        check(self.blitzers is None or 1 <= self.blitzers <= self.n_def, "blitzers must be 1..n_def")
+        return self

@@ -34,7 +34,7 @@ class SpeedCfg:  # yards / second
     db: float = 8.0
     rusher: float = 4.5          # effective speed of a pass rusher
     ol: float = 6.0
-    qb: float = 4.0              # lateral only
+    qb: float = 2.5              # lateral only (slower than the rusher, so he can be run down)
     ball: float = 20.0
     accel: float = 30.0          # yd/s^2 velocity change limit (all players)
 
@@ -62,9 +62,9 @@ class PassCfg:
 class ContactCfg:
     tackle_radius: float = 1.2   # defender this close to the QB (pre-throw) = sack
     block_radius: float = 2.0    # an OL engages a rusher inside this
-    p_shed: float = 0.06         # per-tick chance the rusher sheds the block
+    p_shed: float = 0.15         # per-tick chance the rusher sheds the block
     block_hold_ticks: int = 30   # forced shed after this many ticks
-    reengage_delay: int = 3      # OL cannot engage for this many ticks after a shed
+    reengage_delay: int = 8      # OL cannot engage for this many ticks after a shed
     pocket_ticks: int = 35       # QB is sacked if still holding the ball at this tick
 
 
@@ -91,6 +91,9 @@ class RewardCfg:
     yard_scale: float = 10.0     # catch: yards / yard_scale; sack: QB depth / yard_scale (negative)
     td_bonus: float = 1.0
     int_penalty: float = 1.5
+    sack_penalty: float = 0.0         # extra amount subtracted on a sack (on top of the yardage loss)
+    incomplete_penalty: float = 0.0   # subtracted on an incomplete pass or pass breakup (reward -= this)
+    no_throw_penalty: float = 0.0     # subtracted if time expires before the QB throws
 
 
 @dataclass
@@ -130,6 +133,7 @@ class Config:
     # ---- episode
     max_ticks: int = 80
     dt: float = 0.1
+    frame_skip: int = 1          # ticks per env.step(): the action is repeated this many ticks (1 = decide every tick)
     seed: int | None = None
     align_noise: float = 0.5     # random jitter on pre-snap alignment (0 = deterministic formation)
     ol_decision_interval: int = 5   # "block" mode: ticks between OL re-assignments
@@ -146,6 +150,7 @@ class Config:
         def check(ok, msg):
             if not ok:
                 raise ValueError(msg)
+        check(isinstance(self.frame_skip, int) and self.frame_skip >= 1, "frame_skip must be an integer >= 1")
         check(1 <= self.n_wr <= 6, "n_wr must be 1..6")
         check(0 <= self.n_ol <= 5, "n_ol must be 0..5")
         check(1 <= self.n_def <= 11, "n_def must be 1..11")

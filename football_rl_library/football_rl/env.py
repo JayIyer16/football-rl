@@ -168,15 +168,26 @@ class FootballEnv:
         return self.state(), self._info(0)
 
     def step(self, actions=None):
-        """Advance one tick (cfg.dt seconds). `actions`: {agent: action_index}, or one int if a
-        single role is trained. Roles that are missing, or have no
-        decision this tick (`info["active"]`), are played by the built-in offense.
+        """Advance `cfg.frame_skip` ticks (cfg.dt seconds each), repeating `actions` on every tick; stops early
+        if the play ends. `actions`: {agent: action_index}, or one int if a single role is trained. Roles that
+        are missing, or have no decision on a tick (`info["active"]`), are played by the built-in offense, so
+        a repeated throw is ignored once the ball is gone.
         Returns (state, reward, terminated, truncated, info)."""
-        s, cfg = self.s, self.cfg
+        s = self.s
         if s.done:
             raise RuntimeError("step() called on a finished play; call reset()")
         acts = self._to_dict(actions)
         n_ev = len(s.events)
+        for _ in range(self.cfg.frame_skip):
+            self._tick(acts)
+            if s.done:
+                break
+        reward = self._reward() if s.done else 0.0
+        return (self.state(), reward, s.done and s.outcome != "timeout",
+                s.done and s.outcome == "timeout", self._info(n_ev))
+
+    def _tick(self, acts: dict) -> None:
+        s, cfg = self.s, self.cfg
         self._act_qb(acts)
         if not s.done:                               # a throw-away ends the play immediately
             self._act_wrs(acts)
@@ -191,9 +202,6 @@ class FootballEnv:
             if not s.done and s.tick >= cfg.max_ticks:
                 self._finish("timeout", 0.0)
         self._compute_decisions()
-        reward = self._reward() if s.done else 0.0
-        return (self.state(), reward, s.done and s.outcome != "timeout",
-                s.done and s.outcome == "timeout", self._info(n_ev))
 
     def render(self):
         """Draw the current frame (needs pygame). 'human' shows a window; 'rgb_array' returns an image."""
@@ -320,9 +328,13 @@ class FootballEnv:
         if s.outcome == "catch":
             return s.yards / r.yard_scale + (r.td_bonus if s.td else 0.0)
         if s.outcome == "sack":
-            return s.yards / r.yard_scale
+            return s.yards / r.yard_scale - r.sack_penalty
         if s.outcome == "int":
             return -r.int_penalty
+        if s.outcome in ("incomplete", "pbu"):
+            return -r.incomplete_penalty
+        if s.outcome == "timeout" and not s.thrown:
+            return -r.no_throw_penalty
         return 0.0
 
     def _info(self, n_ev: int) -> dict:

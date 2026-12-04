@@ -120,3 +120,43 @@ def test_bad_config_and_actions():
         env.step({"wr1": 0})                    # wr is not trained
     with pytest.raises(ValueError):
         fb.run(env, mode="model")               # no policy
+
+
+def test_transitions_and_buffer():
+    env = fb.make(seed=0, wr="route")
+    buf = fb.ReplayBuffer(1000)
+    fb.run(env, {"qb": fb.random_policy(0), "wr1": fb.random_policy(1)}, episodes=10, buffer=buf, gamma=0.9)
+    assert len(buf) > 10
+    b = buf.sample(8, agent="qb")
+    assert b["state"].shape == (8, env.state_dim) and b["mask"].shape == (8, env.n_actions["qb"])
+    assert b["done"].max() <= 1 and (b["k"] >= 1).all()
+    with pytest.raises(ValueError):
+        buf.sample(4)                           # two agents stored: must say which
+
+
+def test_terminal_transition_carries_discounted_reward():
+    env = fb.make(seed=0)
+    buf = fb.ReplayBuffer()
+    res = fb.run(env, fb.random_policy(0), episodes=1, buffer=buf, gamma=0.5)[0]
+    ts = list(buf._data["qb"])
+    last = ts[-1]
+    assert last.done == (res["outcome"] != "timeout")
+    assert last.reward == pytest.approx(res["reward"] * 0.5 ** (last.k - 1))
+    assert all(t.reward == 0 for t in ts[:-1])
+
+
+def test_q_policy_respects_mask():
+    pol = fb.q_policy(lambda s: np.array([5.0, 1.0, 9.0]))
+    assert pol(None, np.array([True, True, False])) == 0
+
+
+def test_epsilon_exploration_overrides_policy():
+    env = fb.make(seed=0)
+    always_stay = lambda state, mask: 0
+    res = fb.run(env, always_stay, episodes=20, epsilon=1.0, seed=0)
+    assert {r["outcome"] for r in res} - {"sack", "timeout"}
+
+
+def test_q_policy_ignores_padded_outputs():
+    pol = fb.q_policy(lambda s: np.array([1.0, 2.0, 99.0]))
+    assert pol(None, np.array([True, True])) == 1

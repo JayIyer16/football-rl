@@ -212,27 +212,3 @@ class _HumanQB:
             return self.names.index(pending)
         held = pg.key.get_pressed()
         return self.names.index("left" if held[pg.K_LEFT] else "right" if held[pg.K_RIGHT] else "stay")
-
-
-class _HumanQB:
-    """Keyboard -> QB action index (pygame)."""
-
-    def __init__(self, env):
-        import pygame
-        self.pg, self.names = pygame, env.actions["qb"]
-        leads = env.cfg.passing.lead_options
-        lead = leads[len(leads) // 2]
-        self.keys = {getattr(pygame, f"K_{w + 1}"): f"throw_wr{w + 1}_lead{lead:g}" for w in range(min(9, env.cfg.n_wr))}
-        self.keys.update({pygame.K_0: "throw_away", pygame.K_t: "throw_away"})
-
-    def action(self) -> int:
-        pg, pending = self.pg, None
-        for e in pg.event.get(pg.KEYDOWN):
-            if e.key in self.keys:
-                pending = self.keys[e.key]
-            else:
-                pg.event.post(e)                    # let the renderer see Esc / Space / H
-        if pending:
-            return self.names.index(pending)
-        held = pg.key.get_pressed()
-        return self.names.index("left" if held[pg.K_LEFT] else "right" if held[pg.K_RIGHT] else "stay")

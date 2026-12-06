@@ -94,6 +94,7 @@ class RewardCfg:
     sack_penalty: float = 0.0         # extra amount subtracted on a sack (on top of the yardage loss)
     incomplete_penalty: float = 0.0   # subtracted on an incomplete pass or pass breakup (reward -= this)
     no_throw_penalty: float = 0.0     # subtracted if time expires before the QB throws
+    throw_away_penalty: float = 0.0   # subtracted when the QB throws the ball away
 
 
 @dataclass

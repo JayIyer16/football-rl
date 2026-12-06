@@ -160,3 +160,12 @@ def test_epsilon_exploration_overrides_policy():
 def test_q_policy_ignores_padded_outputs():
     pol = fb.q_policy(lambda s: np.array([1.0, 2.0, 99.0]))
     assert pol(None, np.array([True, True])) == 1
+
+
+def test_throw_away_penalty():
+    for pen in (0.0, 0.3):
+        env = fb.make(seed=0)
+        env.cfg.reward.throw_away_penalty = pen
+        env.reset(seed=0)
+        _, r, term, _, info = env.step(env.action_id("qb", "throw_away"))
+        assert info["outcome"] == "throw_away" and term and r == pytest.approx(-pen)

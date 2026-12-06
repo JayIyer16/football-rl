@@ -333,6 +333,8 @@ class FootballEnv:
             return -r.int_penalty
         if s.outcome in ("incomplete", "pbu"):
             return -r.incomplete_penalty
+        if s.outcome == "throw_away":
+            return -r.throw_away_penalty
         if s.outcome == "timeout" and not s.thrown:
             return -r.no_throw_penalty
         return 0.0

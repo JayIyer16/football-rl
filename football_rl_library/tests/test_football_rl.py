@@ -169,3 +169,113 @@ def test_throw_away_penalty():
         env.reset(seed=0)
         _, r, term, _, info = env.step(env.action_id("qb", "throw_away"))
         assert info["outcome"] == "throw_away" and term and r == pytest.approx(-pen)
+
+
+# --- trained defense / learned alignment
+def test_defense_agents_and_masks():
+    env = fb.make(n_def=3, df="move", seed=0)
+    assert env.agents == ["qb", "d1", "d2", "d3"]
+    assert env.n_actions["d1"] == 9 and env.actions["d1"][0] == "stay"
+    _, info = env.reset()
+    assert info["active"]["d2"] and info["masks"]["d2"].all() and info["phase"] == "play"
+    play(env, fb.random_policy(0))
+    play(env)                                    # trained roles fall back to the built-in play
+
+
+def test_df_agents_subset_and_validation():
+    env = fb.make(n_def=4, df="move", df_agents=[2, 4], seed=0)
+    assert env.agents == ["qb", "d2", "d4"]
+    for bad in (dict(df="x"), dict(df_agents=[5]), dict(df_agents=[]), dict(wr_align="x"), dict(df_align="x")):
+        with pytest.raises(ValueError):
+            fb.make(**bad)
+
+
+def test_trained_defender_moves_and_is_blockable():
+    env = fb.make(n_def=2, n_ol=1, df="move", defense="zone", seed=0, align_noise=0)
+    env.reset(seed=0)
+    y0 = env.s.pos[env.s.d0 + 1, 1]
+    env.step({"qb": 0, "d2": env.action_id("d2", "S")})
+    assert env.s.pos[env.s.d0 + 1, 1] < y0 and env.s.rusher[1] and not env.s.rusher[0]
+    # a trained defender walked into the OL gets engaged even though no scheme flagged it
+    env.reset(seed=0)
+    d, ol = env.s.d0 + 1, env.s.ol0
+    env.s.pos[d] = env.s.pos[ol] + (0.5, 0.5)
+    env.step({"d2": 0})
+    assert env.s.ol_engaged[0] == 1
+
+
+def test_block_anyone_flag_lets_ol_engage_scheme_defender():
+    for flag in (False, True):
+        env = fb.make(n_def=2, n_ol=1, defense="zone", align_noise=0, seed=0)
+        env.cfg.contact.block_anyone = flag
+        env.reset(seed=0)
+        env.s.pos[env.s.d0] = env.s.pos[env.s.ol0] + (0.5, 0.5)
+        env.step({"qb": 0})
+        assert (env.s.ol_engaged[0] == 0) == flag
+
+
+def test_zero_sum_rewards_and_bonuses():
+    env = fb.make(seed=0, df="move", n_def=2)
+    env.cfg.reward.def_sack_bonus = 0.25
+    for ep in range(30):
+        env.reset(seed=ep)
+        done = False
+        while not done:
+            _, r, term, trunc, info = env.step({"qb": 0})
+            done = term or trunc
+        tr = info["team_rewards"]
+        assert tr["offense"] == pytest.approx(r)
+        assert tr["defense"] == pytest.approx(-r + (0.25 if info["outcome"] == "sack" else 0.0))
+        assert info["rewards"] == {"qb": tr["offense"], "d1": tr["defense"], "d2": tr["defense"]}
+
+
+def test_buffer_pays_each_team_its_own_reward():
+    env = fb.make(seed=0, df="move", n_def=2)
+    buf = fb.ReplayBuffer()
+    res = fb.run(env, {"qb": fb.random_policy(0), "d1": fb.random_policy(1)}, episodes=1, buffer=buf, gamma=1.0)[0]
+    assert list(buf._data["qb"])[-1].reward == pytest.approx(res["reward"])
+    assert list(buf._data["d1"])[-1].reward == pytest.approx(res["def_reward"])
+    assert res["def_reward"] == pytest.approx(-res["reward"])
+
+
+def test_self_play_everything_trained():
+    env = fb.make(n_wr=2, n_ol=1, n_def=3, wr="route", ol="block", df="move", wr_align="learned",
+                  df_align="learned", seed=0)
+    pols = {a: fb.random_policy(i) for i, a in enumerate(env.agents)}
+    assert len(fb.run(env, pols, episodes=5, buffer=fb.ReplayBuffer())) == 5
+
+
+def test_learned_alignment_phases():
+    env = fb.make(n_wr=2, n_def=3, defense="man", wr_align="learned", df_align="learned", seed=0)
+    assert env.agents == ["qb", "wr1_align", "wr2_align", "d1_align", "d2_align", "d3_align"]
+    assert env.actions["wr1_align"][0] == "keep" and env.actions["d1_align"][0] == "keep"
+    _, info = env.reset(seed=0)
+    assert info["phase"] == "off_align" and info["active"] == {
+        "qb": False, "wr1_align": True, "wr2_align": True, "d1_align": False, "d2_align": False, "d3_align": False}
+    assert info["masks"]["qb"].tolist() == [True] + [False] * (env.n_actions["qb"] - 1)
+    a = env.action_id("wr1_align", "x10_y-1")
+    _, r, term, trunc, info = env.step({"wr1_align": a})
+    assert info["phase"] == "def_align" and r == 0 and not term and not trunc and info["tick"] == 0
+    assert env.s.pos[env.s.wr0].tolist() == [10.0, -1.0] and env.s.align[0].tolist() == [10.0, -1.0]
+    assert env.s.route[0][0][0] != -15.0 and info["active"]["d1_align"] and not info["active"]["wr1_align"]
+    _, r, *_, info = env.step({"d2_align": env.action_id("d2_align", "x5_y12")})
+    assert info["phase"] == "play" and env.s.pos[env.s.d0 + 1].tolist() == [5.0, 12.0] and info["active"]["qb"]
+    assert any(e[1] == "snap" for e in info["events"])
+    while not info["outcome"]:
+        *_, info = env.step({})
+    # omitting an action keeps the default alignment
+    env.reset(seed=0)
+    default = env.s.pos.copy()
+    env.step({})
+    env.step({})
+    assert np.allclose(env.s.pos[:env.s.d0], default[:env.s.d0])
+
+
+def test_learned_alignment_defaults_unchanged_without_actions():
+    a = fb.make(n_wr=2, n_def=3, defense="man", seed=4)
+    b = fb.make(n_wr=2, n_def=3, defense="man", wr_align="learned", df_align="learned", seed=4)
+    a.reset(seed=4)
+    b.reset(seed=4)
+    b.step({})
+    b.step({})
+    assert np.allclose(a.s.pos, b.s.pos)

@@ -69,7 +69,9 @@ class DefenseScheme:
     def _drive(self, s: State, j: int, tx: float, ty: float, rusher: bool = False, slow: float = 1.5) -> None:
         i = s.d0 + j
         seek(s, i, tx, ty, self.cfg.speeds.rusher if rusher else self.cfg.speeds.db, slow_radius=slow)
-        s.des[i] += self._noise[j] * self.cfg.coverage.noise_std
+        std, nz, des = self.cfg.coverage.noise_std, self._noise[j], s.des[i]
+        des[0] += nz[0] * std
+        des[1] += nz[1] * std
 
     def _hold(self, s: State, j: int) -> None:
         s.des[s.d0 + j] = 0.0
@@ -228,13 +230,16 @@ class Disguised(DefenseScheme):
         self.real.act(s, rng)
 
 
-def react_to_ball(s: State, cfg: Config) -> None:
-    """After a throw (+ reaction_delay), nearby defenders break toward the landing point."""
+def react_to_ball(s: State, cfg: Config, skip=()) -> None:
+    """After a throw (+ reaction_delay), nearby defenders break toward the landing point.
+    `skip`: defender indices a trained agent is steering (they decide for themselves)."""
     c = cfg.coverage
     if not s.thrown or s.tick - s.throw_tick < c.reaction_delay:
         return
     tx, ty = s.ball_target
     for j in range(s.n_def):
+        if j in skip:
+            continue
         i = s.d0 + j
         if math.hypot(s.pos[i, 0] - tx, s.pos[i, 1] - ty) < c.ball_react_radius:
             seek(s, i, tx, ty, cfg.speeds.rusher if s.rusher[j] else cfg.speeds.db, slow_radius=1.0)

@@ -30,7 +30,7 @@ def qb_decision(s: State, cfg) -> tuple | None:
 
 def ol_targets(s: State, cfg) -> list[int]:
     """Defender index each OL should go after (-1 = stay home). Nearest free rusher, no doubling up."""
-    free = {j for j in range(s.n_def) if s.rusher[j] and j not in s.ol_engaged}
+    free = {j for j in range(s.n_def) if (s.rusher[j] or cfg.contact.block_anyone) and j not in s.ol_engaged}
     out = []
     for k in range(s.n_ol):
         if s.ol_engaged[k] >= 0 or cfg.ol_auto == "hold" or not free:

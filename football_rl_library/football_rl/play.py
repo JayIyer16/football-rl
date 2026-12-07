@@ -93,7 +93,8 @@ def q_policy(q_fn: Callable) -> Callable:
 def run(env, policy=None, mode: str = "model", episodes: int = 1, epsilon: float = 0.0,
         buffer: ReplayBuffer | None = None, gamma: float = 0.99, render: bool = False,
         seed: int | None = None, **reset_kwargs) -> list[dict]:
-    """Play `episodes` plays and return one summary dict per play (outcome, yards, td, reward, ticks, defense).
+    """Play `episodes` plays and return one summary dict per play (outcome, yards, td, reward, def_reward, ticks,
+    defense). `reward` is the offense's; `def_reward` is the defense's. Each agent's transitions use its own team's.
 
     mode "model": trained roles are driven by `policy` (with `epsilon` random exploration).
     mode "auto":  the built-in offense plays everything (no policy needed).
@@ -121,7 +122,7 @@ def run(env, policy=None, mode: str = "model", episodes: int = 1, epsilon: float
         if render:
             env.render()
         pending: dict[str, list] = {}               # agent -> [state, action, mask, reward, k]
-        total, done = 0.0, False
+        total, total_def, done = 0.0, 0.0, False
         while not done:
             acts = {}
             for ag in env.agents:
@@ -142,8 +143,9 @@ def run(env, policy=None, mode: str = "model", episodes: int = 1, epsilon: float
             state, reward, terminated, truncated, info = env.step(acts)
             done = terminated or truncated
             total += reward
-            for p in pending.values():
-                p[3] += gamma ** p[4] * reward
+            total_def += info["team_rewards"]["defense"]
+            for ag, p in pending.items():           # each agent is paid its own team's reward (defense = -offense + bonuses)
+                p[3] += gamma ** p[4] * info["rewards"][ag]
                 p[4] += 1
             if render:
                 env.render()
@@ -156,7 +158,7 @@ def run(env, policy=None, mode: str = "model", episodes: int = 1, epsilon: float
         for ag, p in pending.items():
             buffer.add(_close(ag, p, state, info["masks"][ag], terminated))
         results.append({"outcome": info["outcome"], "yards": info["yards"], "td": info["td"], "reward": total,
-                        "ticks": info["tick"], "defense": info["defense"]})
+                        "def_reward": total_def, "ticks": info["tick"], "defense": info["defense"]})
         if mode == "human":
             print(info["defense"], info["outcome"], round(info["yards"], 1))
             for _ in range(12):                     # linger on the final frame

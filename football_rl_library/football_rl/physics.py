@@ -10,6 +10,13 @@ from .config import Config
 from .state import State
 
 _EPS = 1e-9
+try:                                             # the bare ufunc skips np.clip's slow Python wrapper (same result)
+    _clip = np._core.umath.clip
+except AttributeError:                           # numpy < 2
+    try:
+        _clip = np.core.umath.clip
+    except AttributeError:
+        _clip = np.clip
 
 
 def _sigmoid(x: float) -> float:
@@ -24,8 +31,8 @@ def integrate(s: State, cfg: Config) -> None:
     s.vel += dv
     s.pos += s.vel * cfg.dt
     f = cfg.field
-    np.clip(s.pos[:, 0], -f.half_width, f.half_width, out=s.pos[:, 0])
-    np.clip(s.pos[:, 1], f.y_min, f.y_max, out=s.pos[:, 1])
+    _clip(s.pos[:, 0], -f.half_width, f.half_width, out=s.pos[:, 0])
+    _clip(s.pos[:, 1], f.y_min, f.y_max, out=s.pos[:, 1])
 
 
 def seek(s: State, i: int, tx: float, ty: float, speed: float, slow_radius: float = 0.0) -> None:

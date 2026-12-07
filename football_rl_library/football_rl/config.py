@@ -66,6 +66,8 @@ class ContactCfg:
     block_hold_ticks: int = 30   # forced shed after this many ticks
     reengage_delay: int = 8      # OL cannot engage for this many ticks after a shed
     pocket_ticks: int = 35       # QB is sacked if still holding the ball at this tick
+    block_anyone: bool = False   # True: an OL may engage ANY defender, not only scheme-flagged rushers
+                                 # (defenders you train with `df="move"` can always be engaged and always rush)
 
 
 @dataclass
@@ -95,6 +97,10 @@ class RewardCfg:
     incomplete_penalty: float = 0.0   # subtracted on an incomplete pass or pass breakup (reward -= this)
     no_throw_penalty: float = 0.0     # subtracted if time expires before the QB throws
     throw_away_penalty: float = 0.0   # subtracted when the QB throws the ball away
+    # Defense reward is zero-sum (minus the offense reward) plus these optional bonuses, paid at the play end:
+    def_sack_bonus: float = 0.0
+    def_int_bonus: float = 0.0
+    def_incomplete_bonus: float = 0.0   # incomplete pass or pass breakup
 
 
 @dataclass
@@ -106,6 +112,15 @@ class QBAuto:
     lead: float = 2.0            # yards ahead of the receiver
     throw_when_pressured: bool = True
     pressure_radius: float = 1.8
+
+
+@dataclass
+class AlignCfg:
+    """Spots a player can choose when alignment is learned (`wr_align` / `df_align` = "learned").
+    Action 0 is always 'keep' (the default alignment); the rest are the grid x_spots x y_spots."""
+    x_spots: tuple = (-20.0, -15.0, -10.0, -5.0, 0.0, 5.0, 10.0, 15.0, 20.0)
+    wr_y_spots: tuple = (0.0, -1.0)                       # on the line / off the line
+    def_y_spots: tuple = (1.5, 4.0, 7.0, 12.0, 16.0, 20.0)
 
 
 # --- the main config
@@ -125,6 +140,14 @@ class Config:
     qb: str = "learned"          # "learned" | "auto"
     wr: str = "auto"             # "auto" (runs its route) | "route" (picks a route at the snap) | "move" (steers every tick)
     ol: str = "auto"             # "auto" | "block" (picks a defender to block) | "move" (steers every tick)
+    df: str = "auto"             # "auto" (built-in `defense` scheme) | "move" (each defender d1..dN steers every tick)
+    df_agents: list | None = None   # defenders (1-based) that `df="move"` / `df_align="learned"` apply to; None = all
+                                    # (the others stay with the scheme)
+
+    # ---- learned pre-snap alignment (independent of wr / df). Offense aligns first, then the defense sees it.
+    #      Adds agents wr1_align.. / d1_align.. that each get ONE decision before the snap (see env.phase).
+    wr_align: str = "auto"       # "auto" | "learned" (receivers choose their alignment spot)
+    df_align: str = "scheme"     # "scheme" (the scheme's alignment) | "learned" (defenders choose their spot)
 
     # ---- how the automated offense plays
     wr_routes: str | list = "playbook"   # "playbook" (random play) | "random" | a play name | ["slant", "post", ...]
@@ -146,6 +169,7 @@ class Config:
     contact: ContactCfg = _field(default_factory=ContactCfg)
     coverage: CoverageCfg = _field(default_factory=CoverageCfg)
     reward: RewardCfg = _field(default_factory=RewardCfg)
+    alignment: AlignCfg = _field(default_factory=AlignCfg)
 
     def validate(self) -> "Config":
         def check(ok, msg):
@@ -162,5 +186,11 @@ class Config:
         check(self.ol_auto in ("block", "hold"), "ol_auto must be 'block' or 'hold'")
         check(self.qb_auto.target in ("open", "random") or isinstance(self.qb_auto.target, int),
               "qb_auto.target must be 'open', 'random' or a receiver index")
+        check(self.df in ("auto", "move"), "df must be 'auto' or 'move'")
+        check(self.wr_align in ("auto", "learned"), "wr_align must be 'auto' or 'learned'")
+        check(self.df_align in ("scheme", "learned"), "df_align must be 'scheme' or 'learned'")
+        check(self.df_agents is None or (len(self.df_agents) > 0 and all(
+            isinstance(j, int) and 1 <= j <= self.n_def for j in self.df_agents)),
+            "df_agents must be None or a non-empty list of defender numbers 1..n_def")
         check(self.blitzers is None or 1 <= self.blitzers <= self.n_def, "blitzers must be 1..n_def")
         return self

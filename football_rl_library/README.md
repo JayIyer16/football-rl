@@ -29,6 +29,7 @@ state, reward, terminated, truncated, info = env.step({"qb": 4})
 - [Install and import](docs/INSTALL.md)
 - [Play: human, random, watch the built-in offense](docs/PLAY.md)
 - [Connect a model: input state, output actions, visualization](docs/MODEL.md)
+- [Train the defense, learned alignment, self-play](docs/DEFENSE.md)
 
 Examples are in [`examples/`](examples). Run the tests with `pip install -e ".[test]" && pytest`.
 

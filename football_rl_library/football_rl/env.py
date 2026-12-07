@@ -53,7 +53,21 @@ def build_tables(cfg: Config) -> dict[str, list[Act]]:
         t.update({f"wr{w + 1}": wr for w in range(cfg.n_wr)})
     if cfg.ol != "auto":
         t.update({f"ol{k + 1}": ol for k in range(cfg.n_ol)})
+    if cfg.df == "move":
+        t.update({f"d{j + 1}": list(COMPASS) for j in trained_defenders(cfg)})
+    al = cfg.alignment                                # pre-snap alignment agents: action 0 keeps the default spot
+    if cfg.wr_align == "learned":
+        spots = [Act("keep", "keep")] + [Act(f"x{x:g}_y{y:g}", "spot", x, y) for x in al.x_spots for y in al.wr_y_spots]
+        t.update({f"wr{w + 1}_align": spots for w in range(cfg.n_wr)})
+    if cfg.df_align == "learned":
+        spots = [Act("keep", "keep")] + [Act(f"x{x:g}_y{y:g}", "spot", x, y) for x in al.x_spots for y in al.def_y_spots]
+        t.update({f"d{j + 1}_align": spots for j in trained_defenders(cfg)})
     return t
+
+
+def trained_defenders(cfg: Config) -> list[int]:
+    """0-based indices of the defenders `df="move"` / `df_align="learned"` apply to."""
+    return list(range(cfg.n_def)) if cfg.df_agents is None else sorted(j - 1 for j in set(cfg.df_agents))
 
 
 class FootballEnv:
@@ -68,12 +82,15 @@ class FootballEnv:
         self.rng = np.random.default_rng(c.seed)
         self.scheme = None
         self._renderer = None
+        self.phase = "play"                          # "off_align" | "def_align" (pre-snap, learned alignment) | "play"
+        self._defense_spec = None
 
         # --- actions
         self._tables = build_tables(c)
         self.agents: list[str] = list(self._tables)
         self.actions: dict[str, list[str]] = {a: [x.name for x in t] for a, t in self._tables.items()}
         self.n_actions: dict[str, int] = {a: len(n) for a, n in self.actions.items()}
+        self._trained_d = set(trained_defenders(c)) if c.df == "move" else set()
         self._dec = {a: False for a in self.agents}
         self._manual = {a: False for a in self.agents}
         self._mask_full, self._mask_noop = {}, {}
@@ -106,6 +123,9 @@ class FootballEnv:
             add(f"ol{k + 1}_assign", c.n_def + 1)         # one-hot: [stay_home, d1..dN]
             add(f"ol{k + 1}_engaged", c.n_def + 1)        # one-hot: [none, d1..dN]
         self.state_dim = o
+        self._route_at = [self.layout[f"wr{w + 1}_route"].start for w in range(c.n_wr)]
+        self._assign_at = [self.layout[f"ol{k + 1}_assign"].start for k in range(c.n_ol)]
+        self._engaged_at = [self.layout[f"ol{k + 1}_engaged"].start for k in range(c.n_ol)]
         hw = c.field.half_width
         self._scale = np.array([1 / hw, 1 / _Y_SCALE, 1 / _V_SCALE, 1 / _V_SCALE])
         self._off = np.array([0.0, -_Y_CENTER / _Y_SCALE, 0.0, 0.0])
@@ -125,11 +145,11 @@ class FootballEnv:
             out[L["ball_pos"]] = (s.ball_pos[0] / hw, (s.ball_pos[1] - _Y_CENTER) / _Y_SCALE)
             out[L["ball_target"]] = (s.ball_target[0] / hw, (s.ball_target[1] - _Y_CENTER) / _Y_SCALE)
             out[L["ball_ttl"]] = max(0.0, s.ball_total_t - s.ball_t) / _MAX_FLIGHT
-        for w in range(c.n_wr):
-            out[L[f"wr{w + 1}_route"].start + s.route_id[w]] = 1.0
+        for w, at in enumerate(self._route_at):
+            out[at + s.route_id[w]] = 1.0
         for k in range(c.n_ol):
-            out[L[f"ol{k + 1}_assign"].start + s.ol_assign[k] + 1] = 1.0
-            out[L[f"ol{k + 1}_engaged"].start + s.ol_engaged[k] + 1] = 1.0
+            out[self._assign_at[k] + s.ol_assign[k] + 1] = 1.0
+            out[self._engaged_at[k] + s.ol_engaged[k] + 1] = 1.0
         return out
 
     def read(self, name: str, state: np.ndarray | None = None) -> np.ndarray:
@@ -161,10 +181,8 @@ class FootballEnv:
         s.reset()
         self._manual = {a: False for a in self.agents}
         self._place_offense(routes)
-        self._start_defense(defense)
-        s.auto_target = int(self.rng.integers(s.n_wr))
-        s.events.append((0, "snap", {"defense": s.scheme_name, "routes": list(s.routes_run)}))
-        self._compute_decisions()
+        self._defense_spec = defense
+        self._setup(None)
         return self.state(), self._info(0)
 
     def step(self, actions=None):
@@ -178,13 +196,16 @@ class FootballEnv:
             raise RuntimeError("step() called on a finished play; call reset()")
         acts = self._to_dict(actions)
         n_ev = len(s.events)
+        if self.phase != "play":                     # pre-snap alignment: no time passes, no reward
+            self._apply_alignment(acts)
+            return self.state(), 0.0, False, False, self._info(n_ev)
         for _ in range(self.cfg.frame_skip):
             self._tick(acts)
             if s.done:
                 break
         reward = self._reward() if s.done else 0.0
         return (self.state(), reward, s.done and s.outcome != "timeout",
-                s.done and s.outcome == "timeout", self._info(n_ev))
+                s.done and s.outcome == "timeout", self._info(n_ev, reward))
 
     def _tick(self, acts: dict) -> None:
         s, cfg = self.s, self.cfg
@@ -192,7 +213,7 @@ class FootballEnv:
         if not s.done:                               # a throw-away ends the play immediately
             self._act_wrs(acts)
             self._act_ols(acts)
-            self._defense_and_move()
+            self._defense_and_move(acts)
             s.tick += 1
             self._blocking()
             if not s.thrown:
@@ -265,7 +286,8 @@ class FootballEnv:
         s.route[w] = build_route(ROUTES[route_names()[rid]], s.align[w, 0], s.align[w, 1])
         s.route_wp[w] = 0
 
-    def _start_defense(self, defense) -> None:
+    def _make_defense(self, defense) -> None:
+        """Pick the scheme for this play and put the defenders at its alignment."""
         spec = self.cfg.defense if defense is None else defense
         if spec == "random":
             spec = {k: 1.0 for k in SCHEMES}
@@ -280,7 +302,43 @@ class FootballEnv:
         s = self.s
         s.pos[s.d0:] = self.scheme.align(self.rng, s)
         s.scheme_name = self.scheme.name
+
+    def _setup(self, after: str | None) -> None:
+        """Walk the pre-snap sequence: [offense alignment] -> [defense alignment] -> snap.
+        `after` is the phase that just finished (None at reset). A phase with learned alignment stops here and
+        waits for `step`; with no learned alignment the whole sequence runs straight through (as it always has)."""
+        c, s = self.cfg, self.s
+        if after is None and c.wr_align == "learned":
+            self.phase = "off_align"
+            self._compute_decisions()
+            return
+        if after in (None, "off_align"):
+            self._make_defense(self._defense_spec)
+            if c.df_align == "learned":
+                self.phase = "def_align"
+                self._compute_decisions()
+                return
         self.scheme.reset(self.rng, s)
+        s.auto_target = int(self.rng.integers(s.n_wr))
+        s.events.append((0, "snap", {"defense": s.scheme_name, "routes": list(s.routes_run)}))
+        self.phase = "play"
+        self._compute_decisions()
+
+    def _apply_alignment(self, acts: dict) -> None:
+        """Move the players that chose a spot (others keep the default), then go to the next phase."""
+        s, hw = self.s, self.cfg.field.half_width
+        off = self.phase == "off_align"
+        for k in range(s.n_wr if off else s.n_def):
+            act = self._chosen(f"wr{k + 1}_align" if off else f"d{k + 1}_align", acts)
+            if act is None or act.kind != "spot":
+                continue
+            x, y = float(np.clip(act.a, -hw + 1, hw - 1)), float(act.b)
+            if off:
+                s.pos[s.wr0 + k] = s.align[k] = (x, y)
+                self._set_route(k, s.route_id[k])    # the route starts from the new spot
+            else:
+                s.pos[s.d0 + k] = (x, y)
+        self._setup(self.phase)
 
     # --- step helpers
     def _to_dict(self, actions) -> dict:
@@ -316,12 +374,18 @@ class FootballEnv:
         for a in self.agents:
             if s.done:
                 d[a] = False
+            elif a.endswith("_align"):               # one decision, in its own pre-snap phase
+                d[a] = self.phase == ("off_align" if a.startswith("wr") else "def_align")
+            elif self.phase != "play":
+                d[a] = False
             elif a == "qb":
                 d[a] = not s.thrown
             elif a.startswith("wr"):
                 d[a] = s.tick == 0 if c.wr == "route" else True
-            else:
+            elif a.startswith("ol"):
                 d[a] = s.tick % c.ol_decision_interval == 0 if c.ol == "block" else True
+            else:                                    # a defender with compass moves
+                d[a] = True
 
     def _reward(self) -> float:
         s, r = self.s, self.cfg.reward
@@ -339,9 +403,19 @@ class FootballEnv:
             return -r.no_throw_penalty
         return 0.0
 
-    def _info(self, n_ev: int) -> dict:
+    def _def_reward(self, off: float) -> float:
+        """Defense reward: zero-sum with the offense, plus the optional bonuses in `cfg.reward`."""
+        s, r = self.s, self.cfg.reward
+        bonus = {"sack": r.def_sack_bonus, "int": r.def_int_bonus,
+                 "incomplete": r.def_incomplete_bonus, "pbu": r.def_incomplete_bonus}.get(s.outcome, 0.0)
+        return -off + bonus if s.done else 0.0
+
+    def _info(self, n_ev: int, reward: float = 0.0) -> dict:
         s = self.s
-        return {"outcome": s.outcome, "yards": s.yards, "td": s.td, "tick": s.tick,
+        team = {"offense": reward, "defense": self._def_reward(reward)}
+        return {"phase": self.phase, "team_rewards": team,
+                "rewards": {a: team["defense" if a.startswith("d") else "offense"] for a in self.agents},
+                "outcome": s.outcome, "yards": s.yards, "td": s.td, "tick": s.tick,
                 "defense": s.scheme_name, "routes": list(s.routes_run),
                 "active": dict(self._dec), "masks": {a: self.mask(a) for a in self.agents},
                 "events": s.events[n_ev:]}
@@ -435,21 +509,38 @@ class FootballEnv:
             self._finish(out.kind, out.yards, out.td)
 
     # --- defense / contact
-    def _defense_and_move(self) -> None:
+    def _defense_and_move(self, acts: dict) -> None:
         s = self.s
         self.scheme.act(s, self.rng)
-        react_to_ball(s, self.cfg)
+        steered = self._act_defenders(acts)
+        react_to_ball(s, self.cfg, steered)
         for k, j in enumerate(s.ol_engaged):
             if j >= 0:
                 s.des[s.d0 + j] = s.vel[s.d0 + j] = 0.0
                 s.vel[s.ol0 + k] = 0.0
         integrate(s, self.cfg)
 
+    def _act_defenders(self, acts: dict) -> set:
+        """Overwrite the scheme's movement for trained defenders that were given an action. They always rush
+        (any defender may be blocked) and move at DB speed. Returns the indices steered by an agent."""
+        s, cfg = self.s, self.cfg
+        steered = set()
+        for j in self._trained_d:
+            role = f"d{j + 1}"
+            if self._is_auto(role, acts):
+                continue
+            act = self._chosen(role, acts)
+            if act is not None:
+                s.des[s.d0 + j] = (act.a * cfg.speeds.db, act.b * cfg.speeds.db)
+                s.rusher[j] = True
+                steered.add(j)
+        return steered
+
     def _nearest_free_rusher(self, k: int, max_dist: float) -> int:
         s = self.s
         best, bd = -1, max_dist
         for j in range(s.n_def):
-            if s.rusher[j] and j not in s.ol_engaged:
+            if (s.rusher[j] or self.cfg.contact.block_anyone) and j not in s.ol_engaged:
                 d = math.hypot(*(s.pos[s.d0 + j] - s.pos[s.ol0 + k]))
                 if d < bd:
                     best, bd = j, d

@@ -29,6 +29,7 @@ Action sets per role:
 | WR | `wr="move"` | 9 compass directions (`stay`, `N`, `NE`, ..., `NW`), every tick |
 | OL | `ol="block"` | `stay_home`, `block_d1` ... `block_dN`, re-chosen every `ol_decision_interval` ticks (5) |
 | OL | `ol="move"` | 9 compass directions, every tick |
+| Defender | `df="move"` | 9 compass directions, every tick (agents `d1`..`dN`; the defense reward is zero-sum). See [DEFENSE.md](DEFENSE.md), which also covers learned pre-snap alignment and self-play |
 
 **Index 0 is always a harmless no-op.** An agent with no decision this tick (for example a WR after the snap in `"route"` mode) only has action 0 legal, and its action is ignored.
 
